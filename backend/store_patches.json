@@ -1,0 +1,11 @@
+{
+    "Walmart":{
+        "extra_bad_categories":["hba","pharamcy-otc", "chemicals"]
+    },
+    "Sobeys":{
+        "extra_bad_categories": ["scene+"]
+    },
+    "Farm Boy": {
+        "blank_category_ok": true
+    }
+}

@@ -12,7 +12,7 @@ Usage
 
 from pathlib import Path 
 import pandas as pd 
-import re 
+import re , json
 
 # ──────────────────────────────────────────────────────────
 # 1️.) CONSTANTS / REGEX
@@ -22,7 +22,10 @@ ALLOWED_CATEGORIES = (
     "frozen", "snacks", "beverages", "pantry", "deli"
 )
 
-RAW_PATTERN = re.compile(r"(.+?)_products_", re.I)  # -> store name
+BAD_TOKENS = {"hba","pet supplies", "pharmacy", "baby needs"}
+BAD_PHRASES = [ "garbage bag", "gift card", "hair colour"]
+
+RAW_REGEX = re.compile(r"(.+?)_products_", re.I)  # -> store name
 
 # Positive food heuristics (rescues rows with bad categories) 
 FOOD_REGEX = re.compile(
@@ -35,156 +38,96 @@ FOOD_REGEX = re.compile(
 
 SIZE_REGEX = re.compile(r"\d+(?:\.\d+)?\s?(?:g|kg|ml|l|lb|ct)\b", re.I)
 
-# Negative keywords – anything that immediately disqualifies the row
 
-NONFOOD_REGEX = re.compile(
-    r"\b(diaper|detergent|shampoo|garbage\s?bag|q[- ]?tips?|gift\s*card|"
-    r"scene\+|optimum|pads?|sand|toy|tv|electronics?|hair\s?colour|wipes?)\b",
-    re.I,
-)
-
-# Categories that always mean “non-food” even if the row looks edible
-BAD_CATEGORIES = {"hba", "pet supplies", "pharmacy", "baby needs"}
-
+# ───   LOAD STORE PATCHES (once) ────────────────────────────────────────────
+PATCH_FILE = Path(__file__).resolve().parent.parent / "store_patches.json"
+if PATCH_FILE.exists():
+    STORE_PATCH = json.loads(PATCH_FILE.read_text())
+else:
+    STORE_PATCH = {}
+    
+    
 # ──────────────────────────────────────────────────────────
 # 2️ HELPER FUNCTIONS
 # ──────────────────────────────────────────────────────────
 
-def _category_ok(cat: str | float) -> bool:
-    if not isinstance(cat, str):
-        return False 
-    cat_lower = cat.lower()
-    return any(tok in cat_lower for tok in ALLOWED_CATEGORIES)
+def _category_ok(cat_raw: str ) -> bool:
+    """
+    Accepts flyer strings like "['Grocery','Scene+']" or "Produce".
+    Returns True if *any* token is an allowed food section AND none are black-listed.
+    """
+    toks = [t.strip(" []'\"").lower() for t in cat_raw.split(",") if t.strip(" []'\"")]
+    if not toks:
+        return False
+    if any(tok in BAD_TOKENS for tok in toks):
+        return False
+    return any(any(allow in tok for allow in ALLOWED_CATEGORIES) for tok in toks)
 
-def _is_edible_row(row:pd.Series) -> bool:
-    """
-    Combined whitelist/blacklist logic.
-    Returns True if we believe the row is an edible food or drink.
-    """
-    text = f"{row.get('name', '')} {row.get('description', '')}".lower()
+
+def _is_edible_row(row, bad_extra:set, blank_cat_ok:bool) -> bool:
+    """Combined whitelist / blacklist logic."""
+    cat = str(row.get("categories", "")).lower()
+    text = f"{row.get('name','')} {row.get('description','')}".lower()
     
-    #blacklist first 
-    if NONFOOD_REGEX.search(text):
+   
+    # hard blacklist first
+    if any(tok in cat  for tok in bad_extra) or \
+       any(tok in text for tok in bad_extra) or \
+       any(tok in cat  for tok in BAD_TOKENS) or \
+       any(p   in cat  for p   in BAD_PHRASES) or \
+       any(p   in text for p   in BAD_PHRASES):
         return False 
     
-    #whitelist heuristics 
-    cat_good = _category_ok(str(row.get("categories", "")))
+    # keep if category ok OR (food kw and size pattern )
+    cat_good = _category_ok(cat) or (blank_cat_ok and not cat.strip(" []"))
     kw_good = bool(FOOD_REGEX.search(text))
     size_good = bool(SIZE_REGEX.search(text))
-    
-    return cat_good or kw_good or size_good
-
+    return cat_good or (kw_good and size_good)
 
 # ──────────────────────────────────────────────────────────
 #  3 MAIN LOADER
 # ──────────────────────────────────────────────────────────
 
-def load_weekly_flyers(raw_dir: str | Path) -> pd.DataFrame:
+def load_weekly_flyers(raw_dir: str | Path, preview_out: str | Path| None = None) -> pd.DataFrame:
     """
     Read every *_products_*.csv in `raw_dir`, attach a `store` column,
     apply Phase-1 filters, and return one concatenated DataFrame.
     """
     raw_dir = Path(raw_dir)
-    if not raw_dir.exists():
-        raise FileNotFoundError(f"Raw directory not found: {raw_dir}")
     
-    dfs: list[pd.DataFrame] = []
-    
+    dfs = []
     for csv_path in raw_dir.glob("*_products_*.csv"):
-        match = RAW_PATTERN.search(csv_path.name)
-        if not match: 
-            continue # skip unknown naming 
-        store = match.group(1).title() # e.g. "walamrt" -> "Walmart"
-        
+        m = RAW_REGEX.search(csv_path.name)
+        if not m:
+            continue
+        store = m.group(1).title()
         
         df = pd.read_csv(csv_path)
         if df.empty:
             continue
+        df["store"] = store
         
-        df["store"] = store 
+        # column aliases
+        cols = {c.lower(): c for c in df.columns}
+        item_col = cols.get("item_type", "item_type")
+        price_col = cols.get("price_text", "price_text")
         
-        # Normalise column-name access 
-        colmap = {c.lower(): c for c in df.columns}
-        item_type_col = colmap.get("item_type", "item_type")
-        price_col = colmap.get("price_text", "price_text")
-        category_col = colmap.get("categories", "categories")
+        df = df[df[item_col] == 1]
+        df = df[df[price_col].astype(str).str.contains(r"\d")]
+        df = df[df["name"].notna() & df["name"].str.strip().ne("")]
         
-        if item_type_col not in df.columns or price_col not in df.columns:
-            raise KeyError(f"Expected columns missing in {csv_path.name}")
-        
-        # --- structural filter -----------------------
-        df = df[df[item_type_col] == 1] # real items 
-        df = df[df[price_col].astype(str).str.contains(r"\d")]  # has price 
-        df =df[df["name"].notna() & df["name"].str.strip().ne("")] # has name 
-        
-        # --- content filter (combined) -------------
-        df = df[df.apply(_is_edible_row, axis=1)]
-        
+        patch = STORE_PATCH.get(store, {})
+        bad_extra = set(patch.get("extra_bad_categories", []))
+        blank_ok = bool(patch.get("blank_category_ok", False))
+        df = df[df.apply(_is_edible_row, axis=1,
+                         bad_extra=bad_extra,
+                         blank_cat_ok=blank_ok)]
         dfs.append(df)
         
-    
     if not dfs:
-        raise RuntimeError("No flyer rows passed Pahse-1 filters.")
+        raise RuntimeError("No flyer rows passed Phase-1 filters.")
     
     combined = pd.concat(dfs, ignore_index=True)
+    if preview_out:
+        combined.to_parquet(preview_out, index=False)
     return combined
-        
-        
-        
-    
-    
-    
-# def _passes_category_gate(cat: str | float) -> bool: 
-#     """
-#     Returns True if the store-supplied category appears to be food/drink.
-#     We treat NaN or empty strings as *not* passing (conservative).
-#     """
-#     if not isinstance(cat, str):
-#         return False 
-#     cat_lower = cat.lower()
-#     return any(tok in cat_lower for tok in ALLOWED_CATEGORIES)
-
-# def load_weekly_flyers(raw_dir: str | Path) -> pd.DataFrame:
-#     """
-#     Read every *_products_*.csv in `raw_dir`, add a `store` column,
-#     filter to item_type == 1 and allowed categories , then return one 
-#     concatenated DataFrame.
-#     """
-#     raw_dir = Path(raw_dir)
-#     if not raw_dir.exists():
-#         raise FileNotFoundError(f"Raw directory not found: {raw_dir}")
-    
-#     dfs = []
-#     for csv_path in raw_dir.glob("*_products_*.csv"):
-#         store_match = RAW_PATTERN.search(csv_path.name)
-#         if not store_match:
-#             # Skip unrecognised filenames 
-#             continue
-#         store = store_match.group(1).title() # e.g. "walmart" - "Walmart"
-        
-#         df = pd.read_csv(csv_path)
-#         if df.empty:
-#             continue
-        
-#         df["store"] = store 
-#         # Some flyers use different case for column names - normalise: 
-#         colmap = {c.lower(): c for c in df.columns}
-#         item_type_col = colmap.get("item_type", "item_type")
-#         category_col = colmap.get("categories", "categories")
-        
-#         # Basic guards 
-#         if item_type_col not in df.columns:
-#             raise KeyError(f"{item_type_col} missing in {csv_path.name}")
-        
-#         df = df[df[item_type_col] == 1]
-#         df = df[df[category_col].apply(_passes_category_gate)]
-        
-#         dfs.append(df)
-        
-#     if not dfs:
-#         raise RuntimeError("No flyer rows passed the Milestone-1 filters.")
-    
-#     combined = pd.concat(dfs, ignore_index=True)
-#     return combined
-
-
