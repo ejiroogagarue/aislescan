@@ -3,7 +3,7 @@ from pathlib import Path
 import pandas as pd
 from pipeline.loader import load_weekly_flyers
 from pipeline.parse import ( parse_entities, parse_prices, normalise_units, compute_ppu)
-from pipeline.parse import run_phase2
+
 
 #--------------Phase 1 Pipeline Demo--------------------# 
 RAW_DIR         = "data/raw"
@@ -25,40 +25,40 @@ print(f"👀  preview ({CSV_ROWS} rows)  →  {CSV_PREVIEW_OUT}")
 print(df.head())
 
 #--------------Phase 2 Pipeline Demo--------------------
-# BASE_DIR = Path(__file__).parent
-# LOG_DIR = BASE_DIR / "data" / "logs"
-# LOG_DIR.mkdir(parents=True, exist_ok=True)
+BASE_DIR = Path(__file__).parent
+LOG_DIR = BASE_DIR / "data" / "logs"
+LOG_DIR.mkdir(parents=True, exist_ok=True)
 
-# #1) load Phase-1 output 
-# df = pd.read_parquet(BASE_DIR/ "stage1.parquet")
-# #2) Phase-2 pipeline (collect rejections)
-# df, rej1 = parse_entities(df)
-# df, rej2 = parse_prices(df)
-# df, rej3 = normalise_units(df)
-# df = compute_ppu(df)
+#1) load Phase-1 output 
+df = pd.read_parquet(BASE_DIR/ "stage1.parquet")
+#2) Phase-2 pipeline (collect rejections)
+df, rej1 = parse_entities(df)
+df, rej2 = parse_prices(df)
+df, rej3 = normalise_units(df)
+df = compute_ppu(df)
 
-# rejects = pd.concat([rej1, rej2, rej3], ignore_index=True)
-# rejects.to_csv(LOG_DIR / "rejects_phase2.csv", index=False)
-# #3) save preview & parquet
-# df.to_parquet(BASE_DIR / "stage2.parquet", index=False)
-# df.to_csv(BASE_DIR / "stage2_preview.csv", index=False)
+rejects = pd.concat([rej1, rej2, rej3], ignore_index=True)
+rejects.to_csv(LOG_DIR / "rejects_phase2.csv", index=False)
+#3) save preview & parquet
+df.to_parquet(BASE_DIR / "stage2.parquet", index=False)
+df.to_csv(BASE_DIR / "stage2_preview.csv", index=False)
 
-# print("Phase-2 kept", len(df), "rows | rejected", len(rejects))
-# print(df.head())
+print("Phase-2 kept", len(df), "rows | rejected", len(rejects))
+print(df.head())
 
-RAW_DIR = "data/raw"
-STAGE1  = Path("stage1.parquet")
-STAGE2  = Path("stage2.parquet")
-PREVIEW = Path("stage2_preview.csv")
+# RAW_DIR = "data/raw"
+# STAGE1  = Path("stage1.parquet")
+# STAGE2  = Path("stage2.parquet")
+# PREVIEW = Path("stage2_preview.csv")
 
-df1 = load_weekly_flyers(RAW_DIR)
-df1.to_parquet(STAGE1, index=False)
+# df1 = load_weekly_flyers(RAW_DIR)
+# df1.to_parquet(STAGE1, index=False)
 
-df2 = run_phase2(df1)
-df2.to_parquet(STAGE2, index=False)
-df2.head(2000).to_csv(PREVIEW, index=False)
+# df2 = run_phase2(df1)
+# df2.to_parquet(STAGE2, index=False)
+# df2.head(2000).to_csv(PREVIEW, index=False)
 
-print(f"✅  Stage-2 rows: {len(df2):,}  →  {STAGE2}")
-print(df2.head())
+# print(f"✅  Stage-2 rows: {len(df2):,}  →  {STAGE2}")
+# print(df2.head())
 
 
